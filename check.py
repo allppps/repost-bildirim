@@ -71,9 +71,14 @@ def fetch() -> list[dict] | None:
                 return None
             page.keyboard.press("Escape")
             page.locator('[data-e2e="repost-tab"]').first.click(force=True)
-            page.wait_for_timeout(6000)
+            try:
+                page.wait_for_selector('[data-e2e="user-repost-item"]', timeout=20000)
+            except Exception:
+                pass
+            page.wait_for_timeout(3000)
             hrefs = page.eval_on_selector_all(
-                'a[href*="/video/"]', "els => els.map(e => e.getAttribute('href'))"
+                '[data-e2e="user-repost-item"] a[href*="/video/"]',
+                "els => els.map(e => e.getAttribute('href'))",
             )
         finally:
             browser.close()
