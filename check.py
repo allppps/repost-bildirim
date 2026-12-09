@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -94,8 +95,7 @@ def fetch() -> list[dict] | None:
     return list(items.values())
 
 
-def main() -> int:
-    d = load()
+def check_once(d: dict) -> int:
     try:
         items = fetch()
     except Exception as e:
@@ -127,11 +127,28 @@ def main() -> int:
             continue
         author = (it.get("author") or {}).get("uniqueId", "?")
         desc = (it.get("desc") or "").strip()[:120] or "Videoyu açmak için dokun"
-        notify("Yeni repost", f"@{author}: {desc}", f"https://www.tiktok.com/@{author}/video/{vid}")
+        who = f"@{author}" if not author.isdigit() else "Bir video"
+        notify("Yeni repost", f"{who}: {desc}", f"https://www.tiktok.com/@{author}/video/{vid}")
         new += 1
     d["seen"] = sorted(seen | ids)
     save(d)
     print(f"Kontrol tamam, yeni: {new}")
+    return 0
+
+
+def main() -> int:
+    loop_min = int(os.environ.get("LOOP_MINUTES", "0"))
+    every = int(os.environ.get("EVERY_MINUTES", "10"))
+    end = time.time() + loop_min * 60
+    d = load()
+    while True:
+        try:
+            check_once(d)
+        except Exception as e:
+            print("Hata:", type(e).__name__)
+        if time.time() + every * 60 > end:
+            break
+        time.sleep(every * 60)
     return 0
 
 
