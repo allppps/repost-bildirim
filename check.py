@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 
 USERNAME = os.environ["TT_USER"].strip().lstrip("@")
 NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip()
-STATE = json.loads(os.environ["TT_STATE"])
+STATE = json.loads(os.environ["TT_STATE"].lstrip("\ufeff").strip())
 SEEN_FILE = Path("state/seen.json")
 
 
