@@ -2,7 +2,7 @@ name: check
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +38,8 @@ jobs:
           TT_USER: ${{ secrets.TT_USER }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TT_STATE: ${{ secrets.TT_STATE }}
+          LOOP_MINUTES: "330"
+          EVERY_MINUTES: "10"
         run: python check.py
 
       - name: Save state
