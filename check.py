@@ -100,19 +100,24 @@ def fetch() -> list[dict] | None:
                 pass
             page.wait_for_timeout(3000)
 
-            # Listenin sonuna kadar kaydır (en fazla 25 tur)
+            # Listenin sonuna kadar kaydır: son kutucuğu görünür yap, yeni yükleme bekle (en fazla 40 tur)
             last, stable = -1, 0
-            for _ in range(25):
+            for _ in range(40):
                 n = page.locator(sel).count()
                 if n == last:
                     stable += 1
-                    if stable >= 3:
+                    if stable >= 5:
                         break
                 else:
                     stable = 0
                 last = n
-                page.mouse.wheel(0, 4000)
-                page.wait_for_timeout(2500)
+                page.evaluate("""() => {
+                    const it = document.querySelectorAll('[data-e2e="user-repost-item"]');
+                    if (it.length) it[it.length - 1].scrollIntoView({block: 'center'});
+                    window.scrollBy(0, 1500);
+                }""")
+                page.mouse.wheel(0, 3000)
+                page.wait_for_timeout(3000)
 
             hrefs = page.eval_on_selector_all(sel, "els => els.map(e => e.getAttribute('href'))")
             diag = page.evaluate("""() => {
@@ -136,8 +141,8 @@ def fetch() -> list[dict] | None:
             continue
         author = (it.get("author") or {}).get("uniqueId") or ""
         items.setdefault(vid, {"id": vid, "author": author, "desc": (it.get("desc") or "").strip()})
-    # 2) Yanıt yakalanamadıysa sayfadaki repost kutucukları
-    if not items:
+    # 2) Sayfadaki repost kutucuklarından, yanıtta olmayanları ekle
+    if True:
         for h in hrefs or []:
             try:
                 left, vid = h.split("/video/")
