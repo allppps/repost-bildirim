@@ -1,5 +1,6 @@
 """
-GitHub Actions'ta çalışan tek seferlik kontrol.
+GitHub Actions'ta çalışan TikTok repost takibi.
+Yeni ve kaldırılan repostlar için ntfy bildirimi gönderir.
 Ayarlar gizli değişkenlerden (Secrets) gelir; loglara hassas bilgi yazılmaz.
 """
 from __future__ import annotations
@@ -18,6 +19,13 @@ NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip()
 STATE = json.loads(os.environ["TT_STATE"].lstrip("\ufeff").strip())
 SEEN_FILE = Path("state/seen.json")
 
+FAILS_BEFORE_ALERT = 3      # art arda bu kadar başarısız kontrolden sonra "durdu" uyarısı
+MISSING_BEFORE_REMOVED = 2  # bir repost art arda bu kadar kontrolde yoksa "kaldırıldı" say
+
+
+def log(*a):
+    print(time.strftime("%H:%M"), *a, flush=True)
+
 
 def notify(title: str, body: str, url: str | None = None) -> None:
     headers = {"Title": title.encode("utf-8"), "Tags": "repeat"}
@@ -30,9 +38,16 @@ def notify(title: str, body: str, url: str | None = None) -> None:
 
 
 def load() -> dict:
+    d = {}
     if SEEN_FILE.exists():
-        return json.loads(SEEN_FILE.read_text())
-    return {"seen": None, "alerted": False}
+        d = json.loads(SEEN_FILE.read_text())
+    d.setdefault("seen", None)       # bugüne kadar görülen tüm repostlar
+    d.setdefault("current", None)    # son tam kontrolde listede olanlar
+    d.setdefault("info", {})         # id -> yazar
+    d.setdefault("missing", {})      # id -> kaç kontroldür yok
+    d.setdefault("fails", 0)
+    d.setdefault("alerted", False)
+    return d
 
 
 def save(d: dict) -> None:
@@ -41,6 +56,7 @@ def save(d: dict) -> None:
 
 
 def fetch() -> list[dict] | None:
+    """Repost listesinin tamamını (kaydırarak) toplar. Sekme yoksa None döner."""
     api_items: list[dict] = []
 
     def on_response(resp):
@@ -63,6 +79,7 @@ def fetch() -> list[dict] | None:
         )
         page = ctx.new_page()
         page.on("response", on_response)
+        sel = '[data-e2e="user-repost-item"] a[href*="/video/"]'
         try:
             page.goto(f"https://www.tiktok.com/@{USERNAME}", wait_until="domcontentloaded", timeout=60000)
             try:
@@ -76,17 +93,26 @@ def fetch() -> list[dict] | None:
             except Exception:
                 pass
             page.wait_for_timeout(3000)
-            hrefs = page.eval_on_selector_all(
-                '[data-e2e="user-repost-item"] a[href*="/video/"]',
-                "els => els.map(e => e.getAttribute('href'))",
-            )
+
+            # Listenin sonuna kadar kaydır (en fazla 25 tur)
+            last, stable = -1, 0
+            for _ in range(25):
+                n = page.locator(sel).count()
+                if n == last:
+                    stable += 1
+                    if stable >= 3:
+                        break
+                else:
+                    stable = 0
+                last = n
+                page.mouse.wheel(0, 4000)
+                page.wait_for_timeout(1500)
+
+            hrefs = page.eval_on_selector_all(sel, "els => els.map(e => e.getAttribute('href'))")
         finally:
             browser.close()
 
     items: dict[str, dict] = {}
-    for it in api_items:
-        if "id" in it:
-            items[str(it["id"])] = it
     for h in hrefs or []:
         try:
             left, vid = h.split("/video/")
@@ -94,51 +120,100 @@ def fetch() -> list[dict] | None:
             continue
         vid = vid.split("?")[0].split("/")[0]
         author = left.rstrip("/").split("@")[-1]
-        if author.lower() == USERNAME.lower():
-            continue
-        items.setdefault(vid, {"id": vid, "author": {"uniqueId": author}, "desc": ""})
+        items.setdefault(vid, {"id": vid, "author": author, "desc": ""})
+    # API yanıtından açıklama/yazar bilgisi ekle (sadece listede görünenler için)
+    for it in api_items:
+        vid = str(it.get("id", ""))
+        if vid in items:
+            items[vid]["desc"] = (it.get("desc") or "").strip()
+            uid = (it.get("author") or {}).get("uniqueId")
+            if uid:
+                items[vid]["author"] = uid
     return list(items.values())
 
 
-def check_once(d: dict) -> int:
+def video_url(author: str, vid: str) -> str:
+    return f"https://www.tiktok.com/@{author}/video/{vid}"
+
+
+def label(author: str) -> str:
+    return f"@{author}" if author and not author.isdigit() else "Bir video"
+
+
+def check_once(d: dict) -> None:
     try:
         items = fetch()
     except Exception as e:
-        print("Kontrol hatası:", type(e).__name__)
-        return 0
+        items = None
+        log("Kontrol hatası:", type(e).__name__)
 
     if items is None:
-        print("Repost sekmesi görünmedi.")
-        if not d.get("alerted"):
+        d["fails"] += 1
+        log(f"Repost listesi alınamadı ({d['fails']}. kez).")
+        if d["fails"] >= FAILS_BEFORE_ALERT and not d["alerted"]:
             notify("TikTok takibi durdu", "Oturum kapanmış olabilir. Oturum bilgisini yenilemen gerekebilir.")
             d["alerted"] = True
-            save(d)
-        return 0
+        save(d)
+        return
 
+    if d["alerted"]:
+        notify("TikTok takibi yeniden çalışıyor", "Repost listesi tekrar okunabiliyor.")
+    d["fails"] = 0
     d["alerted"] = False
-    ids = {str(it["id"]) for it in items}
+
+    ids = [it["id"] for it in items]
+    for it in items:
+        d["info"][it["id"]] = it["author"]
+
+    # İlk kurulum
     if d["seen"] is None:
-        d["seen"] = sorted(ids)
+        d["seen"] = ids
+        d["current"] = ids
         save(d)
         notify("Takip başladı", f"Bulutta takip çalışıyor ({len(ids)} mevcut repost kaydedildi).")
-        print("İlk kurulum tamam.")
-        return 0
+        log("İlk kurulum tamam.")
+        return
+
+    # Eski sürümden geçiş: 'current' yoksa şimdiki listeyi temel al, kaldırma bildirimi atma
+    if d["current"] is None:
+        d["current"] = ids
+        d["seen"] = sorted(set(d["seen"]) | set(ids))
+        save(d)
+        log(f"Liste kaydedildi ({len(ids)}), kaldırma takibi başladı.")
+        return
 
     seen = set(d["seen"])
-    new = 0
-    for it in items:
-        vid = str(it["id"])
-        if vid in seen:
-            continue
-        author = (it.get("author") or {}).get("uniqueId", "?")
-        desc = (it.get("desc") or "").strip()[:120] or "Videoyu açmak için dokun"
-        who = f"@{author}" if not author.isdigit() else "Bir video"
-        notify("Yeni repost", f"{who}: {desc}", f"https://www.tiktok.com/@{author}/video/{vid}")
-        new += 1
-    d["seen"] = sorted(seen | ids)
+    prev = set(d["current"])
+    new = [it for it in items if it["id"] not in prev]
+    for it in new:
+        desc = it["desc"][:120] or "Videoyu açmak için dokun"
+        notify("Yeni repost", f"{label(it['author'])}: {desc}", video_url(it["author"], it["id"]))
+
+    # Kaldırılanlar: listenin eksik yüklenmesine karşı, liste önceki uzunluğun en az %80'i ise ve
+    # video art arda MISSING_BEFORE_REMOVED kontrolde yoksa bildir.
+    cur = set(ids)
+    removed = []
+    if len(ids) >= min(0.8 * len(d["current"]), len(d["current"]) - 5):
+        for vid in d["current"]:
+            if vid in cur:
+                d["missing"].pop(vid, None)
+                continue
+            d["missing"][vid] = d["missing"].get(vid, 0) + 1
+            if d["missing"][vid] >= MISSING_BEFORE_REMOVED:
+                removed.append(vid)
+        for vid in removed:
+            author = d["info"].get(vid, "")
+            notify("Repost kaldırıldı", f"{label(author)} videosunun repostunu geri aldı.", video_url(author or "_", vid))
+            d["missing"].pop(vid, None)
+        keep = (cur | set(d["missing"])) - set(removed)
+        d["current"] = [v for v in d["current"] if v in keep] + [v for v in ids if v not in set(d["current"])]
+    else:
+        log(f"Liste eksik yüklendi ({len(ids)}/{len(d['current'])}), kaldırma kontrolü atlandı.")
+        d["current"] = [v for v in d["current"]] + [v for v in ids if v not in set(d["current"])]
+
+    d["seen"] = sorted(seen | cur)
     save(d)
-    print(f"Kontrol tamam, yeni: {new}")
-    return 0
+    log(f"Kontrol tamam: {len(ids)} repost, yeni {len(new)}, kaldırılan {len(removed)}")
 
 
 def main() -> int:
@@ -150,7 +225,7 @@ def main() -> int:
         try:
             check_once(d)
         except Exception as e:
-            print("Hata:", type(e).__name__)
+            log("Hata:", type(e).__name__)
         if time.time() + every * 60 > end:
             break
         time.sleep(every * 60)
