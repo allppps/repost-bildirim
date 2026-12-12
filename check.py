@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 
 USERNAME = os.environ["TT_USER"].strip().lstrip("@")
 NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip()
-STATE = json.loads(os.environ["TT_STATE"].lstrip("\ufeff").strip())
+STATE = json.loads(os.environ["TT_STATE"].lstrip("﻿").strip())
 SEEN_FILE = Path("state/seen.json")
 
 FAILS_BEFORE_ALERT = 3      # art arda bu kadar başarısız kontrolden sonra "durdu" uyarısı
@@ -109,26 +109,39 @@ def fetch() -> list[dict] | None:
                 page.wait_for_timeout(1500)
 
             hrefs = page.eval_on_selector_all(sel, "els => els.map(e => e.getAttribute('href'))")
+            diag = page.evaluate("""() => {
+                const c = {};
+                document.querySelectorAll('[data-e2e]').forEach(e => {
+                    const k = e.getAttribute('data-e2e'); c[k] = (c[k] || 0) + 1; });
+                const tab = document.querySelector('[data-e2e="repost-tab"]');
+                return {sel: tab && tab.getAttribute('aria-selected'),
+                        links: document.querySelectorAll('a[href*="/video/"]').length,
+                        e2e: Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, 25)};
+            }""")
+            log("Teşhis:", json.dumps({"api": len(api_items), "dom": len(hrefs or []), **diag}))
         finally:
             browser.close()
 
     items: dict[str, dict] = {}
-    for h in hrefs or []:
-        try:
-            left, vid = h.split("/video/")
-        except ValueError:
-            continue
-        vid = vid.split("?")[0].split("/")[0]
-        author = left.rstrip("/").split("@")[-1]
-        items.setdefault(vid, {"id": vid, "author": author, "desc": ""})
-    # API yanıtından açıklama/yazar bilgisi ekle (sadece listede görünenler için)
+    # 1) TikTok'un kendi repost listesi yanıtı (en güvenilir kaynak)
     for it in api_items:
         vid = str(it.get("id", ""))
-        if vid in items:
-            items[vid]["desc"] = (it.get("desc") or "").strip()
-            uid = (it.get("author") or {}).get("uniqueId")
-            if uid:
-                items[vid]["author"] = uid
+        if not vid:
+            continue
+        author = (it.get("author") or {}).get("uniqueId") or ""
+        items.setdefault(vid, {"id": vid, "author": author, "desc": (it.get("desc") or "").strip()})
+    # 2) Yanıt yakalanamadıysa sayfadaki repost kutucukları
+    if not items:
+        for h in hrefs or []:
+            try:
+                left, vid = h.split("/video/")
+            except ValueError:
+                continue
+            vid = vid.split("?")[0].split("/")[0]
+            author = left.rstrip("/").split("@")[-1]
+            items.setdefault(vid, {"id": vid, "author": author, "desc": ""})
+    if not items:
+        return None  # boş liste: büyük ihtimalle sayfa düzgün yüklenmedi
     return list(items.values())
 
 
@@ -175,7 +188,7 @@ def check_once(d: dict) -> None:
         return
 
     # Eski sürümden geçiş: 'current' yoksa şimdiki listeyi temel al, kaldırma bildirimi atma
-    if d["current"] is None:
+    if not d["current"]:
         d["current"] = ids
         d["seen"] = sorted(set(d["seen"]) | set(ids))
         save(d)
