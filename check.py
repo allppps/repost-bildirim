@@ -112,7 +112,7 @@ def fetch() -> list[dict] | None:
                     stable = 0
                 last = n
                 page.mouse.wheel(0, 4000)
-                page.wait_for_timeout(1500)
+                page.wait_for_timeout(2500)
 
             hrefs = page.eval_on_selector_all(sel, "els => els.map(e => e.getAttribute('href'))")
             diag = page.evaluate("""() => {
@@ -205,7 +205,12 @@ def check_once(d: dict) -> None:
     prev_list = list(d["current"])          # en yeni başta
     prev = set(prev_list)
     cur = set(ids)
-    new = [it for it in items if it["id"] not in prev]
+    # Gerçek yeni repostlar listenin en üstünde çıkar. Bilinen ilk videonun altında
+    # beliren tanıdık olmayanlar, kaydırmayla yüklenen eski repostlardır: sessizce eklenir.
+    first_known = next((i for i, v in enumerate(ids) if v in prev), len(ids))
+    new = [it for it in items[:first_known] if it["id"] not in prev]
+    if not prev & cur:
+        new = []  # hiç ortak video yoksa liste güvenilmez, bildirim atma
     for it in new:
         desc = it["desc"][:120] or "Videoyu açmak için dokun"
         notify("Yeni repost", f"{label(it['author'])}: {desc}", video_url(it["author"], it["id"]))
@@ -218,9 +223,15 @@ def check_once(d: dict) -> None:
     pending: list[str] = []
     if len(ids) >= min(0.8 * len(prev_list), len(prev_list) - 5):
         tail = set(prev_list[-len(new):]) if new else set()
-        for vid in prev_list:
+        # Yüklenen listenin kapsadığı son konum: bundan sonrası bu kontrolde hiç yüklenmemiş sayılır
+        last_known = max((i for i, x in enumerate(prev_list) if x in cur), default=-1)
+        beyond: list[str] = []
+        for idx, vid in enumerate(prev_list):
             if vid in cur:
                 d["missing"].pop(vid, None)
+                continue
+            if idx > last_known:
+                beyond.append(vid)  # liste buraya kadar yüklenmedi, karar verme
                 continue
             if vid in tail:
                 d["missing"].pop(vid, None)   # sayfa sonundan taştı, sessizce bırak
@@ -234,7 +245,7 @@ def check_once(d: dict) -> None:
         for vid in removed:
             author = d["info"].get(vid, "")
             notify("Repost kaldırıldı", f"{label(author)} videosunun repostunu geri aldı.", video_url(author or "_", vid))
-        d["current"] = ids + pending
+        d["current"] = ids + pending + [x for x in beyond if x not in tail]
     else:
         log(f"Liste eksik yüklendi ({len(ids)}/{len(prev_list)}), kaldırma kontrolü atlandı.")
         d["current"] = ids + [v for v in prev_list if v not in cur]
