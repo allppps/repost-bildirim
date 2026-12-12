@@ -86,8 +86,14 @@ def fetch() -> list[dict] | None:
                 page.wait_for_selector('[data-e2e="repost-tab"]', timeout=45000)
             except Exception:
                 return None
-            page.keyboard.press("Escape")
-            page.locator('[data-e2e="repost-tab"]').first.click(force=True)
+            page.wait_for_timeout(2000)
+            # Açılan panelleri kapat ve sekmeye doğrudan (sayfa içinden) tıkla
+            for _ in range(3):
+                page.keyboard.press("Escape")
+                page.evaluate("document.querySelector('[data-e2e=\"repost-tab\"]').click()")
+                page.wait_for_timeout(2500)
+                if page.get_attribute('[data-e2e="repost-tab"]', "aria-selected") == "true":
+                    break
             try:
                 page.wait_for_selector('[data-e2e="user-repost-item"]', timeout=20000)
             except Exception:
@@ -196,33 +202,42 @@ def check_once(d: dict) -> None:
         return
 
     seen = set(d["seen"])
-    prev = set(d["current"])
+    prev_list = list(d["current"])          # en yeni başta
+    prev = set(prev_list)
+    cur = set(ids)
     new = [it for it in items if it["id"] not in prev]
     for it in new:
         desc = it["desc"][:120] or "Videoyu açmak için dokun"
         notify("Yeni repost", f"{label(it['author'])}: {desc}", video_url(it["author"], it["id"]))
 
-    # Kaldırılanlar: listenin eksik yüklenmesine karşı, liste önceki uzunluğun en az %80'i ise ve
-    # video art arda MISSING_BEFORE_REMOVED kontrolde yoksa bildir.
-    cur = set(ids)
-    removed = []
-    if len(ids) >= min(0.8 * len(d["current"]), len(d["current"]) - 5):
-        for vid in d["current"]:
+    # Kaldırılanlar. Güvenlik önlemleri:
+    #  - liste eksik yüklendiyse kontrol atlanır,
+    #  - yeni repost gelince listenin sonundan taşan en eski videolar "kaldırıldı" sayılmaz,
+    #  - video art arda MISSING_BEFORE_REMOVED kontrolde yoksa bildirilir.
+    removed: list[str] = []
+    pending: list[str] = []
+    if len(ids) >= min(0.8 * len(prev_list), len(prev_list) - 5):
+        tail = set(prev_list[-len(new):]) if new else set()
+        for vid in prev_list:
             if vid in cur:
                 d["missing"].pop(vid, None)
+                continue
+            if vid in tail:
+                d["missing"].pop(vid, None)   # sayfa sonundan taştı, sessizce bırak
                 continue
             d["missing"][vid] = d["missing"].get(vid, 0) + 1
             if d["missing"][vid] >= MISSING_BEFORE_REMOVED:
                 removed.append(vid)
+                d["missing"].pop(vid, None)
+            else:
+                pending.append(vid)
         for vid in removed:
             author = d["info"].get(vid, "")
             notify("Repost kaldırıldı", f"{label(author)} videosunun repostunu geri aldı.", video_url(author or "_", vid))
-            d["missing"].pop(vid, None)
-        keep = (cur | set(d["missing"])) - set(removed)
-        d["current"] = [v for v in d["current"] if v in keep] + [v for v in ids if v not in set(d["current"])]
+        d["current"] = ids + pending
     else:
-        log(f"Liste eksik yüklendi ({len(ids)}/{len(d['current'])}), kaldırma kontrolü atlandı.")
-        d["current"] = [v for v in d["current"]] + [v for v in ids if v not in set(d["current"])]
+        log(f"Liste eksik yüklendi ({len(ids)}/{len(prev_list)}), kaldırma kontrolü atlandı.")
+        d["current"] = ids + [v for v in prev_list if v not in cur]
 
     d["seen"] = sorted(seen | cur)
     save(d)
