@@ -1,0 +1,43 @@
+name: kayip-videolar (tek seferlik)
+
+on:
+  workflow_dispatch:
+    inputs:
+      yuklenen:
+        description: "Son kontrolde listede görünen repost sayısı"
+        default: "41"
+
+permissions:
+  contents: read
+
+jobs:
+  bul:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Restore state (sadece okuma)
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: kayip-${{ github.run_id }}
+          restore-keys: seen-
+
+      - name: Kayıp videoları ntfy ile gönder
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          YUKLENEN: ${{ inputs.yuklenen }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          d = json.load(open("state/seen.json"))
+          cur = d.get("current") or []
+          ids = list(dict.fromkeys(list(d.get("missing") or {}) + cur[int(os.environ["YUKLENEN"]):]))
+          print("Hafizada:", len(cur), "kayip:", len(ids), "missing:", len(d.get("missing") or {}), "fails:", d.get("fails"))
+          for v in ids[:10]:
+              a = (d.get("info") or {}).get(v) or "_"
+              url = f"https://www.tiktok.com/@{a}/video/{v}"
+              req = urllib.request.Request("https://ntfy.sh/" + os.environ["NTFY_TOPIC"].strip(),
+                  data=f"@{a}: {url}".encode(), method="POST",
+                  headers={"Title": "Kalkan repost".encode(), "Click": url, "Tags": "repeat"})
+              urllib.request.urlopen(req, timeout=15)
+          PY
