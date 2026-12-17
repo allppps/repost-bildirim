@@ -235,12 +235,13 @@ def check_once(d: dict) -> None:
             if vid in cur:
                 d["missing"].pop(vid, None)
                 continue
-            if idx > last_known:
-                beyond.append(vid)  # liste buraya kadar yüklenmedi, karar verme
-                continue
-            if vid in tail:
-                d["missing"].pop(vid, None)   # sayfa sonundan taştı, sessizce bırak
-                continue
+            # Daha önce kayıp sayılan video listenin sonuna taşınır; onu atlama, saymaya devam et
+            if vid not in d["missing"]:
+                if idx > last_known:
+                    beyond.append(vid)  # liste buraya kadar yüklenmedi, karar verme
+                    continue
+                if vid in tail:
+                    continue  # sayfa sonundan taştı, sessizce bırak
             d["missing"][vid] = d["missing"].get(vid, 0) + 1
             if d["missing"][vid] >= MISSING_BEFORE_REMOVED:
                 removed.append(vid)
