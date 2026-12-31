@@ -1,9 +1,0 @@
-name: ozet
-on: workflow_dispatch
-jobs:
-  ozet:
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          TT_USER: ${{ secrets.TT_USER }}
-        run: python3 -c "import os,hashlib;print('OZET', hashlib.pbkdf2_hmac('sha256', os.environ['TT_USER'].strip().lstrip('@').lower().encode(), b'bildirim-rehberi-v1', 300000).hex())"
